@@ -35,6 +35,18 @@ HEDEF_SONUCLARI=()
 HEDEF_ANALIZI_YAPILDI="${HEDEF_ANALIZI_YAPILDI:-0}"
 export HEDEF_ANALIZI_YAPILDI
 
+# Ağ sağlığı değerlendirmesi sonuçları (raporlama, TUI ve GUI için merkezi veri yapısı)
+# SAGLIK_SONUCLARI kayıt formatı: etiket|durum|kritik_mi|aciklama
+SAGLIK_SONUCLARI=()
+TESPIT_EDILEN_SORUNLAR=()
+GENEL_AG_DURUMU="${GENEL_AG_DURUMU:-DEĞERLENDİRİLMEDİ}"
+GENEL_DEGERLENDIRME="${GENEL_DEGERLENDIRME:-}"
+BASARILI_HEDEF_SAYISI="${BASARILI_HEDEF_SAYISI:-0}"
+BASARISIZ_HEDEF_SAYISI="${BASARISIZ_HEDEF_SAYISI:-0}"
+SAGLIK_DEGERLENDIRILDI="${SAGLIK_DEGERLENDIRILDI:-0}"
+SON_RAPOR_DOSYASI="${SON_RAPOR_DOSYASI:-}"
+export GENEL_AG_DURUMU GENEL_DEGERLENDIRME BASARILI_HEDEF_SAYISI BASARISIZ_HEDEF_SAYISI SAGLIK_DEGERLENDIRILDI SON_RAPOR_DOSYASI
+
 # Sistemdeki varsayılan ağ geçidi IPv4 adresini döndürür (yoksa boş döner)
 varsayilan_gateway_getir() {
     local gateway=""
@@ -587,5 +599,518 @@ hedef_analiz_et() {
 
     hedef_analiz_tablosu_yazdir
     log_islem "INFO" "Hedef analizi tamamlandı (${#HEDEF_SONUCLARI[@]} hedef işlendi)."
+    return 0
+}
+
+# Ağ sağlık durumlarının merkezi öncelik puanını döndürür (büyük sayı = daha ciddi)
+# Öncelik: YEREL AĞ SORUNU > DNS SORUNU > ERİŞİLEMİYOR > KARARSIZ > YAVAŞ > SAĞLIKLI
+durum_oncelik_puani() {
+    local durum="${1:-SAĞLIKLI}"
+
+    case "$durum" in
+        "YEREL AĞ SORUNU") printf '6' ;;
+        "DNS SORUNU")      printf '5' ;;
+        "ERİŞİLEMİYOR")    printf '4' ;;
+        "KARARSIZ")        printf '3' ;;
+        "YAVAŞ")           printf '2' ;;
+        "SAĞLIKLI")        printf '1' ;;
+        *)                 printf '0' ;;
+    esac
+}
+
+# Tek bir hedef için mevcut analiz verilerinden sağlık durumu ve bulguları belirler
+# Çıktı: <ana_durum>|<aciklamalar_noktali_virgul_ayrili>
+hedef_durumunu_siniflandir() {
+    local etiket="$1"
+    local ham_adres="$2"
+    local cozumlenen_adres="$3"
+    local port="$4"
+    local dns_durum="$5"
+    local ping_durum="$6"
+    local paket_kaybi="$7"
+    local ortalama_gecikme="$8"
+    local gecikme_uyarisi="$9"
+    local port_durum="${10}"
+    local yerel_ag_sorunu_var="${11}"
+
+    local ana_durum="SAĞLIKLI"
+    local ana_puan=1
+    local aday_durum
+    local aday_puan
+    local -a bulgular=()
+    local aciklama_metni=""
+    local kayip_var=0
+
+    # Ondalık paket kaybı kontrolü (0'dan büyükse paket kaybı mevcut)
+    if awk -v k="$paket_kaybi" 'BEGIN { exit !(k + 0 > 0) }'; then
+        kayip_var=1
+    fi
+
+    # 1. Yerel ağ geçidi (GATEWAY) hedefi kontrolü
+    if [[ "$ham_adres" == "GATEWAY" ]]; then
+        if [[ "$cozumlenen_adres" == "BULUNAMADI" ]]; then
+            ana_durum="YEREL AĞ SORUNU"
+            ana_puan="$(durum_oncelik_puani "$ana_durum")"
+            bulgular+=("${etiket} hedefinde varsayılan ağ geçidi bulunamadı.")
+        elif [[ "$ping_durum" != "BASARILI" && "$port_durum" != "ACIK" ]]; then
+            ana_durum="YEREL AĞ SORUNU"
+            ana_puan="$(durum_oncelik_puani "$ana_durum")"
+            bulgular+=("${etiket} (${cozumlenen_adres}) varsayılan ağ geçidine erişilemiyor.")
+        fi
+    fi
+
+    # 2. Harici hedefte yerel ağ geçidi kesintisi varsa ve hedef başarısızsa kök neden yerel ağdır
+    if [[ "$ham_adres" != "GATEWAY" && "$yerel_ag_sorunu_var" -eq 1 ]]; then
+        if [[ "$dns_durum" == "BASARISIZ" || ( "$ping_durum" != "BASARILI" && "$port_durum" != "ACIK" ) ]]; then
+            aday_durum="YEREL AĞ SORUNU"
+            aday_puan="$(durum_oncelik_puani "$aday_durum")"
+            if [[ "$aday_puan" -gt "$ana_puan" ]]; then
+                ana_durum="$aday_durum"
+                ana_puan="$aday_puan"
+            fi
+            bulgular+=("${etiket} hedefine varsayılan ağ geçidi erişilemediği için ulaşılamıyor.")
+        fi
+    fi
+
+    # 3. DNS çözümleme hatası kontrolü
+    if [[ "$dns_durum" == "BASARISIZ" ]]; then
+        aday_durum="DNS SORUNU"
+        aday_puan="$(durum_oncelik_puani "$aday_durum")"
+        if [[ "$aday_puan" -gt "$ana_puan" ]]; then
+            ana_durum="$aday_durum"
+            ana_puan="$aday_puan"
+        fi
+        bulgular+=("${etiket} (${ham_adres}) alan adı DNS üzerinden çözümlenemedi.")
+    fi
+
+    # 4. Ping ve port erişilebilirliği birlikte değerlendirmesi (ICMP engeli dikkate alınır)
+    if [[ "$dns_durum" != "BASARISIZ" && "$cozumlenen_adres" != "BULUNAMADI" ]]; then
+        if [[ "$ping_durum" != "BASARILI" ]]; then
+            if [[ "$port_durum" == "ACIK" ]]; then
+                # ICMP güvenlik duvarı tarafından engellenmiş ancak hedef servis portu açık
+                bulgular+=("${etiket} hedefinde ICMP (ping) yanıt vermiyor ancak ${port} numaralı port açık (güvenlik duvarı ICMP engelliyor olabilir).")
+            else
+                if [[ "$ham_adres" != "GATEWAY" ]]; then
+                    aday_durum="ERİŞİLEMİYOR"
+                    aday_puan="$(durum_oncelik_puani "$aday_durum")"
+                    if [[ "$aday_puan" -gt "$ana_puan" ]]; then
+                        ana_durum="$aday_durum"
+                        ana_puan="$aday_puan"
+                    fi
+                    if [[ "$port" -ne 0 && "$port_durum" == "KAPALI" ]]; then
+                        bulgular+=("${etiket} hedefine ping ile erişilemiyor ve ${port} numaralı port kapalı.")
+                    else
+                        bulgular+=("${etiket} hedefine ping ile erişilemiyor.")
+                    fi
+                fi
+            fi
+        else
+            # Ping erişimi mevcut: paket kaybı, port durumu ve gecikme kontrolleri
+            if [[ "$kayip_var" -eq 1 ]]; then
+                aday_durum="KARARSIZ"
+                aday_puan="$(durum_oncelik_puani "$aday_durum")"
+                if [[ "$aday_puan" -gt "$ana_puan" ]]; then
+                    ana_durum="$aday_durum"
+                    ana_puan="$aday_puan"
+                fi
+                bulgular+=("${etiket} hedefinde %${paket_kaybi} oranında paket kaybı tespit edildi.")
+            fi
+
+            if [[ "$port" -ne 0 && "$port_durum" == "KAPALI" ]]; then
+                aday_durum="KARARSIZ"
+                aday_puan="$(durum_oncelik_puani "$aday_durum")"
+                if [[ "$aday_puan" -gt "$ana_puan" ]]; then
+                    ana_durum="$aday_durum"
+                    ana_puan="$aday_puan"
+                fi
+                bulgular+=("${etiket} hedefine ping ile erişiliyor ancak ${port} numaralı TCP portu kapalı.")
+            fi
+
+            if [[ "$gecikme_uyarisi" == "EVET" ]]; then
+                aday_durum="YAVAŞ"
+                aday_puan="$(durum_oncelik_puani "$aday_durum")"
+                if [[ "$aday_puan" -gt "$ana_puan" ]]; then
+                    ana_durum="$aday_durum"
+                    ana_puan="$aday_puan"
+                fi
+                bulgular+=("${etiket} hedefinde ortalama gecikme (${ortalama_gecikme} ms) sınırın (${MAX_LATENCY_MS} ms) üzerinde.")
+            fi
+        fi
+    fi
+
+    if [[ "${#bulgular[@]}" -gt 0 ]]; then
+        local bulgu
+        for bulgu in "${bulgular[@]}"; do
+            if [[ -z "$aciklama_metni" ]]; then
+                aciklama_metni="$bulgu"
+            else
+                aciklama_metni="${aciklama_metni}; ${bulgu}"
+            fi
+        done
+    else
+        aciklama_metni="Tüm kontroller normal."
+    fi
+
+    printf '%s|%s' "$ana_durum" "$aciklama_metni"
+    return 0
+}
+
+# Ağ sağlığı değerlendirme özetini okunabilir biçimde yazdırır (ekran ve rapor için ortak)
+ag_sagligi_raporu_yazdir() {
+    local kayit
+    local etiket
+    local durum
+    local kritik_mi
+    local aciklama
+    local sorun
+
+    printf '\nAĞ SAĞLIĞI RAPORU\n'
+    printf '%s\n' "------------------------------------------------------------"
+    printf 'Genel Durum: %s\n' "$GENEL_AG_DURUMU"
+    printf '%s\n' "------------------------------------------------------------"
+
+    if [[ "${#SAGLIK_SONUCLARI[@]}" -gt 0 ]]; then
+        for kayit in "${SAGLIK_SONUCLARI[@]}"; do
+            IFS='|' read -r etiket durum kritik_mi aciklama <<< "$kayit"
+            if [[ "$kritik_mi" == "EVET" ]]; then
+                printf '%-16s : %s (Kritik)\n' "$etiket" "$durum"
+            else
+                printf '%-16s : %s\n' "$etiket" "$durum"
+            fi
+        done
+    fi
+
+    printf '\nTespit Edilen Sorunlar:\n'
+    if [[ "${#TESPIT_EDILEN_SORUNLAR[@]}" -gt 0 ]]; then
+        for sorun in "${TESPIT_EDILEN_SORUNLAR[@]}"; do
+            printf '  - %s\n' "$sorun"
+        done
+    else
+        printf '  - Herhangi bir ağ sorunu tespit edilmedi.\n'
+    fi
+
+    printf '\nGenel Değerlendirme:\n'
+    printf '  %s\n' "$GENEL_DEGERLENDIRME"
+    printf '  (Başarılı hedef: %s | Sorunlu hedef: %s)\n' \
+        "$BASARILI_HEDEF_SAYISI" "$BASARISIZ_HEDEF_SAYISI"
+    printf '%s\n' "------------------------------------------------------------"
+}
+
+# Mevcut HEDEF_SONUCLARI verilerini yorumlayarak hedef bazlı ve genel ağ sağlığını değerlendirir
+# Yeniden ping, DNS veya port kontrolü çalıştırmaz
+ag_sagligini_degerlendir() {
+    local kayit
+    local etiket
+    local ham_adres
+    local cozumlenen_adres
+    local port
+    local kritik_mi
+    local dns_durum
+    local ping_durum
+    local paket_kaybi
+    local ortalama_gecikme
+    local gecikme_uyarisi
+    local port_durum
+
+    local yerel_ag_sorunu_var=0
+    local harici_erisim_var=0
+    local gateway_hedefi_var=0
+
+    local sinif_sonuc
+    local hedef_durum
+    local hedef_aciklama
+    local hedef_puan
+
+    local kritik_hedef_sayisi=0
+    local en_ciddi_kritik_durum="SAĞLIKLI"
+    local en_ciddi_kritik_puan=1
+    local en_ciddi_kritik_olmayan_durum="SAĞLIKLI"
+    local en_ciddi_kritik_olmayan_puan=1
+    local kritik_olmayan_sorun_var=0
+    local bulgu_parca
+    local -a parcalar=()
+
+    if [[ "${HEDEF_ANALIZI_YAPILDI:-0}" -ne 1 || "${#HEDEF_SONUCLARI[@]}" -eq 0 ]]; then
+        log_islem "ERROR" "Ağ sağlığı değerlendirilemedi: Önce hedef_analiz_et çalıştırılmalıdır."
+        return 1
+    fi
+
+    SAGLIK_SONUCLARI=()
+    TESPIT_EDILEN_SORUNLAR=()
+    BASARILI_HEDEF_SAYISI=0
+    BASARISIZ_HEDEF_SAYISI=0
+    SAGLIK_DEGERLENDIRILDI=0
+
+    log_islem "INFO" "Ağ sağlığı değerlendirmesi başlatıldı."
+
+    # Ön tarama: Gateway erişilebilirliği ve harici erişim durumunu mevcut sonuçlardan tespit et
+    for kayit in "${HEDEF_SONUCLARI[@]}"; do
+        IFS='|' read -r etiket ham_adres cozumlenen_adres port kritik_mi \
+            dns_durum ping_durum paket_kaybi ortalama_gecikme \
+            gecikme_uyarisi port_durum <<< "$kayit"
+
+        if [[ "$ham_adres" == "GATEWAY" ]]; then
+            gateway_hedefi_var=1
+            if [[ "$cozumlenen_adres" == "BULUNAMADI" || ( "$ping_durum" != "BASARILI" && "$port_durum" != "ACIK" ) ]]; then
+                yerel_ag_sorunu_var=1
+            fi
+        else
+            if [[ "$ping_durum" == "BASARILI" || "$port_durum" == "ACIK" ]]; then
+                harici_erisim_var=1
+            fi
+        fi
+    done
+
+    # Hedef listesinde GATEWAY yoksa ama yerel ağ taramasında gateway boş bulunduysa ve harici erişim yoksa
+    if [[ "$gateway_hedefi_var" -eq 0 && "${AG_BILGISI_TOPLANDI:-0}" -eq 1 && -z "${AG_VARSAYILAN_GATEWAY:-}" && "$harici_erisim_var" -eq 0 ]]; then
+        yerel_ag_sorunu_var=1
+    fi
+
+    # Her hedefi merkezi kurallarla sınıflandır
+    for kayit in "${HEDEF_SONUCLARI[@]}"; do
+        IFS='|' read -r etiket ham_adres cozumlenen_adres port kritik_mi \
+            dns_durum ping_durum paket_kaybi ortalama_gecikme \
+            gecikme_uyarisi port_durum <<< "$kayit"
+
+        sinif_sonuc="$(
+            hedef_durumunu_siniflandir \
+                "$etiket" "$ham_adres" "$cozumlenen_adres" "$port" \
+                "$dns_durum" "$ping_durum" "$paket_kaybi" "$ortalama_gecikme" \
+                "$gecikme_uyarisi" "$port_durum" "$yerel_ag_sorunu_var"
+        )"
+        IFS='|' read -r hedef_durum hedef_aciklama <<< "$sinif_sonuc"
+        hedef_puan="$(durum_oncelik_puani "$hedef_durum")"
+
+        SAGLIK_SONUCLARI+=("${etiket}|${hedef_durum}|${kritik_mi}|${hedef_aciklama}")
+
+        if [[ "$hedef_durum" == "SAĞLIKLI" ]]; then
+            BASARILI_HEDEF_SAYISI=$((BASARILI_HEDEF_SAYISI + 1))
+        else
+            BASARISIZ_HEDEF_SAYISI=$((BASARISIZ_HEDEF_SAYISI + 1))
+        fi
+
+        # Tüm tespit edilen bulguları (ikincil sorunlar dahil) sakla
+        if [[ "$hedef_aciklama" != "Tüm kontroller normal." ]]; then
+            IFS=';' read -r -a parcalar <<< "$hedef_aciklama"
+            for bulgu_parca in "${parcalar[@]}"; do
+                bulgu_parca="$(bosluklari_temizle "$bulgu_parca")"
+                if [[ -n "$bulgu_parca" ]]; then
+                    TESPIT_EDILEN_SORUNLAR+=("$bulgu_parca")
+                fi
+            done
+        fi
+
+        # Kritik ve kritik olmayan hedeflerin en ciddi durumlarını ayrı takip et
+        if [[ "$kritik_mi" == "EVET" ]]; then
+            kritik_hedef_sayisi=$((kritik_hedef_sayisi + 1))
+            if [[ "$hedef_puan" -gt "$en_ciddi_kritik_puan" ]]; then
+                en_ciddi_kritik_puan="$hedef_puan"
+                en_ciddi_kritik_durum="$hedef_durum"
+            fi
+        else
+            if [[ "$hedef_puan" -gt "$en_ciddi_kritik_olmayan_puan" ]]; then
+                en_ciddi_kritik_olmayan_puan="$hedef_puan"
+                en_ciddi_kritik_olmayan_durum="$hedef_durum"
+            fi
+            if [[ "$hedef_puan" -gt 1 ]]; then
+                kritik_olmayan_sorun_var=1
+            fi
+        fi
+    done
+
+    # Genel ağ durumunu belirle: kritik olmayan hedef arızası genel durumu kritik seviyeye çıkarmasın
+    if [[ "$kritik_hedef_sayisi" -gt 0 ]]; then
+        GENEL_AG_DURUMU="$en_ciddi_kritik_durum"
+        if [[ "$en_ciddi_kritik_puan" -le 2 && "$en_ciddi_kritik_olmayan_puan" -gt "$en_ciddi_kritik_puan" ]]; then
+            if [[ "$en_ciddi_kritik_olmayan_durum" == "YAVAŞ" ]]; then
+                GENEL_AG_DURUMU="YAVAŞ"
+            else
+                GENEL_AG_DURUMU="KARARSIZ"
+            fi
+        fi
+    else
+        GENEL_AG_DURUMU="$en_ciddi_kritik_olmayan_durum"
+    fi
+
+    # Genel değerlendirme özet cümlesini üret
+    case "$GENEL_AG_DURUMU" in
+        "SAĞLIKLI")
+            GENEL_DEGERLENDIRME="Ağ bağlantısı ve kontrol edilen tüm hedefler sağlıklı çalışıyor."
+            ;;
+        "YAVAŞ")
+            GENEL_DEGERLENDIRME="Ağ bağlantısı aktif ancak en az bir hedefte ortalama gecikme eşik değerin üzerinde."
+            ;;
+        "KARARSIZ")
+            if [[ "$kritik_hedef_sayisi" -gt 0 && "$en_ciddi_kritik_puan" -eq 1 && "$kritik_olmayan_sorun_var" -eq 1 ]]; then
+                GENEL_DEGERLENDIRME="Kritik hedefler sağlıklı ancak kritik olmayan hedeflerde erişim veya kararlılık sorunu tespit edildi."
+            else
+                GENEL_DEGERLENDIRME="Ağ bağlantısı aktif ancak paket kaybı veya kapalı servis portu nedeniyle kararsızlık tespit edildi."
+            fi
+            ;;
+        "ERİŞİLEMİYOR")
+            GENEL_DEGERLENDIRME="Kritik hedeflerden en az birine erişilemiyor; dış bağlantı veya hedef sunucu sorunu mevcut."
+            ;;
+        "DNS SORUNU")
+            GENEL_DEGERLENDIRME="Kritik alan adları DNS üzerinden çözümlenemiyor; /etc/resolv.conf veya DNS sunucusu kontrol edilmelidir."
+            ;;
+        "YEREL AĞ SORUNU")
+            GENEL_DEGERLENDIRME="Varsayılan ağ geçidine erişilemiyor; yerel ağ bağlantısı, kablo/Wi-Fi veya yönlendirici kontrol edilmelidir."
+            ;;
+        *)
+            GENEL_DEGERLENDIRME="Ağ durumu değerlendirilemedi."
+            ;;
+    esac
+
+    SAGLIK_DEGERLENDIRILDI=1
+    export GENEL_AG_DURUMU GENEL_DEGERLENDIRME BASARILI_HEDEF_SAYISI BASARISIZ_HEDEF_SAYISI SAGLIK_DEGERLENDIRILDI
+
+    ag_sagligi_raporu_yazdir
+    log_islem "INFO" "Ağ sağlığı değerlendirmesi tamamlandı (Genel Durum: ${GENEL_AG_DURUMU})."
+    return 0
+}
+
+# Daha önce gerçekleştirilen kontrollerin sonuçlarını metin rapor dosyasına kaydeder
+# Rapor konumu: ${REPORT_DIR}/rapor_YYYY-AA-GG_SS-DD.txt
+rapor_olustur() {
+    local rapor_dizini="${REPORT_DIR:-${BETIK_DIZINI}/reports}"
+    local tarih_damgasi
+    local dosya_tarihi
+    local rapor_dosyasi
+
+    local kayit
+    local etiket
+    local ham_adres
+    local cozumlenen_adres
+    local port
+    local kritik_mi
+    local dns_durum
+    local ping_durum
+    local paket_kaybi
+    local ortalama_gecikme
+    local gecikme_uyarisi
+    local port_durum
+
+    local basarili_kontrol=0
+    local basarisiz_kontrol=0
+
+    # Önceki hedef analiz sonuçları olmadan ağ kontrollerini tekrar başlatma
+    if [[ "${HEDEF_ANALIZI_YAPILDI:-0}" -ne 1 || "${#HEDEF_SONUCLARI[@]}" -eq 0 ]]; then
+        log_islem "ERROR" "Rapor oluşturulamadı: Mevcut hedef analiz sonucu bulunamadı. Önce hedef_analiz_et çalıştırılmalıdır."
+        return 1
+    fi
+
+    # Sağlık değerlendirmesi henüz yapılmadıysa mevcut bellek verileriyle hesapla (ağ sorgusu yapmaz)
+    if [[ "${SAGLIK_DEGERLENDIRILDI:-0}" -ne 1 ]]; then
+        if ! ag_sagligini_degerlendir >/dev/null; then
+            log_islem "ERROR" "Rapor oluşturulurken ağ sağlığı değerlendirilemedi."
+            return 1
+        fi
+    fi
+
+    # Rapor dizini yoksa oluştur
+    if [[ ! -d "$rapor_dizini" ]]; then
+        if ! mkdir -p "$rapor_dizini" 2>/dev/null; then
+            log_islem "ERROR" "Rapor dizini oluşturulamadı (yetki hatası): ${rapor_dizini}"
+            return 1
+        fi
+    fi
+
+    tarih_damgasi="$(date '+%Y-%m-%d %H:%M:%S')"
+    dosya_tarihi="$(date '+%Y-%m-%d_%H-%M')"
+    rapor_dosyasi="${rapor_dizini}/rapor_${dosya_tarihi}.txt"
+
+    # Başarılı ve başarısız tekil kontrol sayılarını mevcut sonuçlardan hesapla
+    for kayit in "${HEDEF_SONUCLARI[@]}"; do
+        IFS='|' read -r etiket ham_adres cozumlenen_adres port kritik_mi \
+            dns_durum ping_durum paket_kaybi ortalama_gecikme \
+            gecikme_uyarisi port_durum <<< "$kayit"
+
+        if [[ "$dns_durum" == "BASARILI" ]]; then
+            basarili_kontrol=$((basarili_kontrol + 1))
+        elif [[ "$dns_durum" == "BASARISIZ" || "$dns_durum" == "Gateway Bulunamadı" ]]; then
+            basarisiz_kontrol=$((basarisiz_kontrol + 1))
+        fi
+
+        if [[ "$ping_durum" == "BASARILI" ]]; then
+            basarili_kontrol=$((basarili_kontrol + 1))
+        else
+            basarisiz_kontrol=$((basarisiz_kontrol + 1))
+        fi
+
+        if [[ "$port_durum" == "ACIK" ]]; then
+            basarili_kontrol=$((basarili_kontrol + 1))
+        elif [[ "$port_durum" == "KAPALI" ]]; then
+            basarisiz_kontrol=$((basarisiz_kontrol + 1))
+        fi
+    done
+
+    # Rapor içeriğini dosyaya yaz ve yazma yetkisini doğrula
+    if ! {
+        {
+            printf 'PARDUS AĞ TANILAMA VE İZLEME ARACI (netdiag) - RAPOR\n'
+            printf '%s\n' "------------------------------------------------------------"
+            printf 'Rapor Oluşturulma Tarihi : %s\n' "$tarih_damgasi"
+            printf 'Ping Paket Sayısı        : %s\n' "${PING_COUNT:-3}"
+            printf 'Gecikme Eşiği            : %s ms\n' "${MAX_LATENCY_MS:-150}"
+
+            if [[ "${AG_BILGISI_TOPLANDI:-0}" -eq 1 ]]; then
+                ag_bilgisi_tablosu_yazdir
+            else
+                printf '\nYEREL AĞ YAPILANDIRMASI\n'
+                printf '%s\n' "------------------------------------------------------------"
+                printf 'Yerel ağ bilgisi bu oturumda henüz toplanmadı.\n'
+                printf '%s\n' "------------------------------------------------------------"
+            fi
+
+            printf '\nKONTROL EDİLEN HEDEFLER\n'
+            printf '%s\n' "------------------------------------------------------------"
+            for kayit in "${HEDEF_SONUCLARI[@]}"; do
+                IFS='|' read -r etiket ham_adres cozumlenen_adres port kritik_mi \
+                    dns_durum ping_durum paket_kaybi ortalama_gecikme \
+                    gecikme_uyarisi port_durum <<< "$kayit"
+                printf '  - %s | Adres: %s (Çözümlenen: %s) | Port: %s | Kritik: %s\n' \
+                    "$etiket" "$ham_adres" "$cozumlenen_adres" "$port" "$kritik_mi"
+            done
+
+            hedef_analiz_tablosu_yazdir
+
+            printf '\nDETAYLI KONTROL SONUÇLARI\n'
+            printf '%s\n' "------------------------------------------------------------"
+            for kayit in "${HEDEF_SONUCLARI[@]}"; do
+                IFS='|' read -r etiket ham_adres cozumlenen_adres port kritik_mi \
+                    dns_durum ping_durum paket_kaybi ortalama_gecikme \
+                    gecikme_uyarisi port_durum <<< "$kayit"
+                printf '[%s]\n' "$etiket"
+                printf '  DNS Çözümleme    : %s\n' "$dns_durum"
+                printf '  Ping Erişimi     : %s\n' "$ping_durum"
+                printf '  Paket Kaybı      : %%%s\n' "$paket_kaybi"
+                if [[ "$ortalama_gecikme" == "YOK" ]]; then
+                    printf '  Ortalama Gecikme : Hesaplanamadı\n'
+                else
+                    printf '  Ortalama Gecikme : %s ms (Uyarı: %s)\n' "$ortalama_gecikme" "$gecikme_uyarisi"
+                fi
+                printf '  Port Durumu (%s)  : %s\n' "$port" "$port_durum"
+            done
+
+            ag_sagligi_raporu_yazdir
+
+            printf '\nKONTROL İSTATİSTİKLERİ\n'
+            printf '%s\n' "------------------------------------------------------------"
+            printf 'Başarılı Hedef Sayısı    : %s\n' "$BASARILI_HEDEF_SAYISI"
+            printf 'Sorunlu Hedef Sayısı     : %s\n' "$BASARISIZ_HEDEF_SAYISI"
+            printf 'Başarılı Kontrol Sayısı  : %s\n' "$basarili_kontrol"
+            printf 'Başarısız Kontrol Sayısı : %s\n' "$basarisiz_kontrol"
+            printf '%s\n' "------------------------------------------------------------"
+        } > "$rapor_dosyasi"
+    } 2>/dev/null; then
+        log_islem "ERROR" "Rapor dosyasına yazılamadı (yetki hatası): ${rapor_dosyasi}"
+        return 1
+    fi
+
+    SON_RAPOR_DOSYASI="$rapor_dosyasi"
+    export SON_RAPOR_DOSYASI
+
+    printf '\nRapor başarıyla oluşturuldu: %s\n' "$rapor_dosyasi"
+    log_islem "INFO" "Rapor oluşturuldu: ${rapor_dosyasi}"
     return 0
 }
