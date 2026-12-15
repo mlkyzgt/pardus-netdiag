@@ -19,11 +19,17 @@ if [[ ! -r "${BETIK_DIZINI}/lib/network_checks.sh" ]]; then
     printf '[HATA] Ağ analiz kütüphanesi bulunamadı: %s/lib/network_checks.sh\n' "$BETIK_DIZINI" >&2
     exit 1
 fi
+if [[ ! -r "${BETIK_DIZINI}/lib/cron_manager.sh" ]]; then
+    printf '[HATA] Cron yönetim kütüphanesi bulunamadı: %s/lib/cron_manager.sh\n' "$BETIK_DIZINI" >&2
+    exit 1
+fi
 
 # shellcheck disable=SC1091
 source "${BETIK_DIZINI}/lib/core.sh"
 # shellcheck disable=SC1091
 source "${BETIK_DIZINI}/lib/network_checks.sh"
+# shellcheck disable=SC1091
+source "${BETIK_DIZINI}/lib/cron_manager.sh"
 
 # Kullanım kılavuzunu ve desteklenen CLI parametrelerini gösterir
 kullanim_goster() {
@@ -31,20 +37,28 @@ kullanim_goster() {
 Pardus Ağ Tanılama ve İzleme Aracı (netdiag)
 
 Kullanım:
-  ./netdiag.sh <parametre>
+  ./netdiag.sh <parametre> [değer]
 
 Parametreler:
-  --bilgi     Yerel ağ yapılandırmasını (arayüz, IPv4, ağ geçidi, DNS) gösterir.
-  --tara      Hedef listesini analiz eder ve ağ sağlığı değerlendirmesi üretir.
-  --portlar   Sistemde dinlenen TCP ve UDP portlarını listeler.
-  --rapor     Tüm kontrolleri çalıştırır ve reports/ dizinine metin raporu kaydeder.
-  --yardim    Bu yardım ekranını gösterir.
+  --bilgi                 Yerel ağ yapılandırmasını (arayüz, IPv4, ağ geçidi, DNS) gösterir.
+  --tara                  Hedef listesini analiz eder ve ağ sağlığı değerlendirmesi üretir.
+  --portlar               Sistemde dinlenen TCP ve UDP portlarını listeler.
+  --rapor                 Tüm kontrolleri çalıştırır ve reports/ dizinine metin raporu kaydeder.
+  --cron-ekle [periyot]   Otomatik raporlamayı crontab'a ekler (varsayılan: saatlik).
+                          Hazır değerler: 15dk, 30dk, saatlik, gunluk, haftalik veya "0 * * * *"
+  --cron-kaldir           Kayıtlı netdiag cron görevini crontab'tan kaldırır.
+  --cron-durum            Aktif netdiag cron zamanlamasını gösterir.
+  --yardim                Bu yardım ekranını gösterir.
 
 Örnekler:
   ./netdiag.sh --bilgi
   ./netdiag.sh --tara
   ./netdiag.sh --portlar
   ./netdiag.sh --rapor
+  ./netdiag.sh --cron-ekle saatlik
+  ./netdiag.sh --cron-ekle "*/30 * * * *"
+  ./netdiag.sh --cron-durum
+  ./netdiag.sh --cron-kaldir
 EOF
 }
 
@@ -67,36 +81,82 @@ ana_akis() {
         return 1
     fi
 
-    if [[ "$#" -gt 1 ]]; then
-        printf '[HATA] Aynı anda yalnızca bir parametre kullanılabilir: %s\n\n' "$*" >&2
-        kullanim_goster >&2
-        return 1
-    fi
-
     case "$1" in
         --yardim)
+            if [[ "$#" -ne 1 ]]; then
+                printf '[HATA] --yardim ek parametre kabul etmez.\n\n' >&2
+                kullanim_goster >&2
+                return 1
+            fi
             kullanim_goster
             return 0
             ;;
         --bilgi)
+            if [[ "$#" -ne 1 ]]; then
+                printf '[HATA] --bilgi ek parametre kabul etmez.\n\n' >&2
+                kullanim_goster >&2
+                return 1
+            fi
             on_hazirlik_yap || return 1
             ag_bilgilerini_getir || return 1
             ;;
         --tara)
+            if [[ "$#" -ne 1 ]]; then
+                printf '[HATA] --tara ek parametre kabul etmez.\n\n' >&2
+                kullanim_goster >&2
+                return 1
+            fi
             on_hazirlik_yap || return 1
             hedef_analiz_et || return 1
             ag_sagligini_degerlendir || return 1
             ;;
         --portlar)
+            if [[ "$#" -ne 1 ]]; then
+                printf '[HATA] --portlar ek parametre kabul etmez.\n\n' >&2
+                kullanim_goster >&2
+                return 1
+            fi
             on_hazirlik_yap || return 1
             dinlenen_portlari_listele || return 1
             ;;
         --rapor)
+            if [[ "$#" -ne 1 ]]; then
+                printf '[HATA] --rapor ek parametre kabul etmez.\n\n' >&2
+                kullanim_goster >&2
+                return 1
+            fi
             on_hazirlik_yap || return 1
             ag_bilgilerini_getir || return 1
             hedef_analiz_et || return 1
             ag_sagligini_degerlendir || return 1
             rapor_olustur || return 1
+            ;;
+        --cron-ekle)
+            if [[ "$#" -gt 2 ]]; then
+                printf '[HATA] --cron-ekle en fazla bir periyot değeri alabilir.\n\n' >&2
+                kullanim_goster >&2
+                return 1
+            fi
+            ayarlari_yukle || return 1
+            cron_gorevi_ekle "${2:-saatlik}" || return 1
+            ;;
+        --cron-kaldir)
+            if [[ "$#" -ne 1 ]]; then
+                printf '[HATA] --cron-kaldir ek parametre kabul etmez.\n\n' >&2
+                kullanim_goster >&2
+                return 1
+            fi
+            ayarlari_yukle || return 1
+            cron_gorevi_kaldir || return 1
+            ;;
+        --cron-durum)
+            if [[ "$#" -ne 1 ]]; then
+                printf '[HATA] --cron-durum ek parametre kabul etmez.\n\n' >&2
+                kullanim_goster >&2
+                return 1
+            fi
+            ayarlari_yukle || return 1
+            cron_durum_goster || return 1
             ;;
         *)
             printf '[HATA] Geçersiz parametre: %s\n\n' "$1" >&2
