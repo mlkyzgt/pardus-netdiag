@@ -160,11 +160,19 @@ log_islem() {
         fi
     fi
 
-    # Log dosyasına yazma kontrolü
-    if ! { printf '%s\n' "$kayit" >> "$log_dosyasi"; } 2>/dev/null; then
-        printf '[%s] [ERROR] Log dosyasına yazılamadı (yetki hatası): %s\n' \
-            "$zaman_damgasi" "$log_dosyasi" >&2
-        return 1
+    # Log dosyasına yazma kontrolü (INFO için '>>', ERROR için '2>>' yönlendirmesi)
+    if [[ "$seviye" == "ERROR" ]]; then
+        if ! { { printf '%s\n' "$kayit" >&2; } 2>> "$log_dosyasi"; } 2>/dev/null; then
+            printf '[%s] [ERROR] Log dosyasına yazılamadı (yetki hatası): %s\n' \
+                "$zaman_damgasi" "$log_dosyasi" >&2
+            return 1
+        fi
+    else
+        if ! { printf '%s\n' "$kayit" >> "$log_dosyasi"; } 2>/dev/null; then
+            printf '[%s] [ERROR] Log dosyasına yazılamadı (yetki hatası): %s\n' \
+                "$zaman_damgasi" "$log_dosyasi" >&2
+            return 1
+        fi
     fi
 
     return 0
