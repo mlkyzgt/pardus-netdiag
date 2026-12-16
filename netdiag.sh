@@ -23,6 +23,10 @@ if [[ ! -r "${BETIK_DIZINI}/lib/cron_manager.sh" ]]; then
     printf '[HATA] Cron yönetim kütüphanesi bulunamadı: %s/lib/cron_manager.sh\n' "$BETIK_DIZINI" >&2
     exit 1
 fi
+if [[ ! -r "${BETIK_DIZINI}/lib/tui.sh" ]]; then
+    printf '[HATA] TUI kütüphanesi bulunamadı: %s/lib/tui.sh\n' "$BETIK_DIZINI" >&2
+    exit 1
+fi
 
 # shellcheck disable=SC1091
 source "${BETIK_DIZINI}/lib/core.sh"
@@ -30,6 +34,8 @@ source "${BETIK_DIZINI}/lib/core.sh"
 source "${BETIK_DIZINI}/lib/network_checks.sh"
 # shellcheck disable=SC1091
 source "${BETIK_DIZINI}/lib/cron_manager.sh"
+# shellcheck disable=SC1091
+source "${BETIK_DIZINI}/lib/tui.sh"
 
 # Kullanım kılavuzunu ve desteklenen CLI parametrelerini gösterir
 kullanim_goster() {
@@ -44,6 +50,7 @@ Parametreler:
   --tara                  Hedef listesini analiz eder ve ağ sağlığı değerlendirmesi üretir.
   --portlar               Sistemde dinlenen TCP ve UDP portlarını listeler.
   --rapor                 Tüm kontrolleri çalıştırır ve reports/ dizinine metin raporu kaydeder.
+  --tui                   whiptail tabanlı terminal arayüzünü (TUI) başlatır.
   --cron-ekle [periyot]   Otomatik raporlamayı crontab'a ekler (varsayılan: saatlik).
                           Hazır değerler: 15dk, 30dk, saatlik, gunluk, haftalik veya "0 * * * *"
   --cron-kaldir           Kayıtlı netdiag cron görevini crontab'tan kaldırır.
@@ -55,6 +62,7 @@ Parametreler:
   ./netdiag.sh --tara
   ./netdiag.sh --portlar
   ./netdiag.sh --rapor
+  ./netdiag.sh --tui
   ./netdiag.sh --cron-ekle saatlik
   ./netdiag.sh --cron-ekle "*/30 * * * *"
   ./netdiag.sh --cron-durum
@@ -130,6 +138,15 @@ ana_akis() {
             hedef_analiz_et || return 1
             ag_sagligini_degerlendir || return 1
             rapor_olustur || return 1
+            ;;
+        --tui)
+            if [[ "$#" -ne 1 ]]; then
+                printf '[HATA] --tui ek parametre kabul etmez.\n\n' >&2
+                kullanim_goster >&2
+                return 1
+            fi
+            on_hazirlik_yap || return 1
+            tui_baslat || return 1
             ;;
         --cron-ekle)
             if [[ "$#" -gt 2 ]]; then
