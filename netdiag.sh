@@ -27,6 +27,10 @@ if [[ ! -r "${BETIK_DIZINI}/lib/tui.sh" ]]; then
     printf '[HATA] TUI kütüphanesi bulunamadı: %s/lib/tui.sh\n' "$BETIK_DIZINI" >&2
     exit 1
 fi
+if [[ ! -r "${BETIK_DIZINI}/lib/gui.sh" ]]; then
+    printf '[HATA] GUI kütüphanesi bulunamadı: %s/lib/gui.sh\n' "$BETIK_DIZINI" >&2
+    exit 1
+fi
 
 # shellcheck disable=SC1091
 source "${BETIK_DIZINI}/lib/core.sh"
@@ -36,6 +40,8 @@ source "${BETIK_DIZINI}/lib/network_checks.sh"
 source "${BETIK_DIZINI}/lib/cron_manager.sh"
 # shellcheck disable=SC1091
 source "${BETIK_DIZINI}/lib/tui.sh"
+# shellcheck disable=SC1091
+source "${BETIK_DIZINI}/lib/gui.sh"
 
 # Kullanım kılavuzunu ve desteklenen CLI parametrelerini gösterir
 kullanim_goster() {
@@ -51,6 +57,7 @@ Parametreler:
   --portlar               Sistemde dinlenen TCP ve UDP portlarını listeler.
   --rapor                 Tüm kontrolleri çalıştırır ve reports/ dizinine metin raporu kaydeder.
   --tui                   whiptail tabanlı terminal arayüzünü (TUI) başlatır.
+  --gui                   Zenity tabanlı grafik arayüzünü (GUI) başlatır.
   --cron-ekle [periyot]   Otomatik raporlamayı crontab'a ekler (varsayılan: saatlik).
                           Hazır değerler: 15dk, 30dk, saatlik, gunluk, haftalik veya "0 * * * *"
   --cron-kaldir           Kayıtlı netdiag cron görevini crontab'tan kaldırır.
@@ -63,6 +70,7 @@ Parametreler:
   ./netdiag.sh --portlar
   ./netdiag.sh --rapor
   ./netdiag.sh --tui
+  ./netdiag.sh --gui
   ./netdiag.sh --cron-ekle saatlik
   ./netdiag.sh --cron-ekle "*/30 * * * *"
   ./netdiag.sh --cron-durum
@@ -147,6 +155,15 @@ ana_akis() {
             fi
             on_hazirlik_yap || return 1
             tui_baslat || return 1
+            ;;
+        --gui)
+            if [[ "$#" -ne 1 ]]; then
+                printf '[HATA] --gui ek parametre kabul etmez.\n\n' >&2
+                kullanim_goster >&2
+                return 1
+            fi
+            on_hazirlik_yap || return 1
+            gui_baslat || return 1
             ;;
         --cron-ekle)
             if [[ "$#" -gt 2 ]]; then
