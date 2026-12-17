@@ -761,7 +761,7 @@ ag_sagligi_raporu_yazdir() {
     local etiket
     local durum
     local kritik_mi
-    local aciklama
+    local _
     local sorun
 
     printf '\nAĞ SAĞLIĞI RAPORU\n'
@@ -771,7 +771,7 @@ ag_sagligi_raporu_yazdir() {
 
     if [[ "${#SAGLIK_SONUCLARI[@]}" -gt 0 ]]; then
         for kayit in "${SAGLIK_SONUCLARI[@]}"; do
-            IFS='|' read -r etiket durum kritik_mi aciklama <<< "$kayit"
+            IFS='|' read -r etiket durum kritik_mi _ <<< "$kayit"
             if [[ "$kritik_mi" == "EVET" ]]; then
                 printf '%-16s : %s (Kritik)\n' "$etiket" "$durum"
             else

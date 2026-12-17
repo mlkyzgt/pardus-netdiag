@@ -83,7 +83,7 @@ on_hazirlik_yap() {
     bagimlilik_kontrol
     hata_kontrol $? "Sistem bağımlılık kontrolü başarısız oldu." || return 1
 
-    ayarlari_yukle
+    ayarlari_yukle "${BETIK_DIZINI}/config/netdiag.conf"
     hata_kontrol $? "Yapılandırma ve hedef listesi yüklenemedi." || return 1
 
     return 0
@@ -171,7 +171,7 @@ ana_akis() {
                 kullanim_goster >&2
                 return 1
             fi
-            ayarlari_yukle || return 1
+            ayarlari_yukle "${BETIK_DIZINI}/config/netdiag.conf" || return 1
             cron_gorevi_ekle "${2:-saatlik}" || return 1
             ;;
         --cron-kaldir)
@@ -180,7 +180,7 @@ ana_akis() {
                 kullanim_goster >&2
                 return 1
             fi
-            ayarlari_yukle || return 1
+            ayarlari_yukle "${BETIK_DIZINI}/config/netdiag.conf" || return 1
             cron_gorevi_kaldir || return 1
             ;;
         --cron-durum)
@@ -189,7 +189,7 @@ ana_akis() {
                 kullanim_goster >&2
                 return 1
             fi
-            ayarlari_yukle || return 1
+            ayarlari_yukle "${BETIK_DIZINI}/config/netdiag.conf" || return 1
             cron_durum_goster || return 1
             ;;
         *)

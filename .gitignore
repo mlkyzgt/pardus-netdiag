@@ -1,0 +1,6 @@
+# macOS sistem dosyaları
+.DS_Store
+
+# Çalışma zamanında üretilen geçici log ve rapor dosyaları (.gitkeep korunur)
+logs/*.log
+reports/*.txt
