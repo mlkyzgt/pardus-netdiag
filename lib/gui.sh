@@ -81,13 +81,16 @@ gui_hata_mesaji() {
 }
 
 # Arka plandaki işlem tamamlanana kadar Zenity ilerleme çubuğu gösterir ve çıkış kodunu döndürür
+# Not: Linux'ta tamamlanan alt süreç zombiye düştüğünde 'kill -0' 0 dönmeye devam ettiği için
+#      tamamlanma kontrolü işaret dosyası (bitti_dosyasi) üzerinden yapılır.
 gui_ilerleme_ile_bekle() {
     local islem_pid="$1"
-    local alt_baslik="$2"
-    local mesaj="$3"
+    local bitti_dosyasi="$2"
+    local alt_baslik="$3"
+    local mesaj="$4"
 
     (
-        while kill -0 "$islem_pid" 2>/dev/null; do
+        while [[ ! -f "$bitti_dosyasi" ]]; do
             printf '# %s\n' "$mesaj"
             sleep 0.2
         done
@@ -107,20 +110,27 @@ gui_ilerleme_ile_bekle() {
 # 1. Yerel ağ bilgilerini toplar ve GUI penceresinde gösterir
 gui_ag_bilgileri() {
     local gecici
+    local bitti_dosyasi
     local islem_pid
     gecici="$(mktemp)"
+    bitti_dosyasi="$(mktemp)"
+    rm -f "$bitti_dosyasi"
 
     (
-        ag_bilgilerini_getir > "$gecici" 2>&1
+        cikis=0
+        ag_bilgilerini_getir > "$gecici" 2>&1 || cikis=$?
+        printf '%s' "$cikis" > "$bitti_dosyasi"
+        exit "$cikis"
     ) &
     islem_pid=$!
 
-    if ! gui_ilerleme_ile_bekle "$islem_pid" "Yerel Ağ Bilgileri" "Yerel ağ yapılandırması analiz ediliyor..."; then
-        rm -f "$gecici"
+    if ! gui_ilerleme_ile_bekle "$islem_pid" "$bitti_dosyasi" "Yerel Ağ Bilgileri" "Yerel ağ yapılandırması analiz ediliyor..."; then
+        rm -f "$gecici" "$bitti_dosyasi"
         gui_hata_mesaji "Hata" "Yerel ağ bilgileri alınırken bir hata oluştu. Ayrıntılar için log dosyasını inceleyin."
         return 1
     fi
 
+    rm -f "$bitti_dosyasi"
     gui_dosya_goster "Yerel Ağ Bilgileri" "$gecici" 760 420
     rm -f "$gecici"
     return 0
@@ -129,21 +139,30 @@ gui_ag_bilgileri() {
 # 2. Hedef taraması ve ağ sağlığı değerlendirmesini çalıştırıp gösterir
 gui_hedef_tara() {
     local gecici
+    local bitti_dosyasi
     local islem_pid
     gecici="$(mktemp)"
+    bitti_dosyasi="$(mktemp)"
+    rm -f "$bitti_dosyasi"
 
     (
-        hedef_analiz_et > "$gecici" 2>&1 || exit 1
-        ag_sagligini_degerlendir >> "$gecici" 2>&1 || exit 1
+        cikis=0
+        hedef_analiz_et > "$gecici" 2>&1 || cikis=$?
+        if [[ "$cikis" -eq 0 ]]; then
+            ag_sagligini_degerlendir >> "$gecici" 2>&1 || cikis=$?
+        fi
+        printf '%s' "$cikis" > "$bitti_dosyasi"
+        exit "$cikis"
     ) &
     islem_pid=$!
 
-    if ! gui_ilerleme_ile_bekle "$islem_pid" "Hedef Tarama" "Hedefler analiz ediliyor ve ağ sağlığı değerlendiriliyor..."; then
-        rm -f "$gecici"
+    if ! gui_ilerleme_ile_bekle "$islem_pid" "$bitti_dosyasi" "Hedef Tarama" "Hedefler analiz ediliyor ve ağ sağlığı değerlendiriliyor..."; then
+        rm -f "$gecici" "$bitti_dosyasi"
         gui_hata_mesaji "Hata" "Hedef analizi veya sağlık değerlendirmesi tamamlanamadı. Log dosyasını kontrol edin."
         return 1
     fi
 
+    rm -f "$bitti_dosyasi"
     gui_dosya_goster "Hedef Analizi ve Ağ Sağlığı" "$gecici" 980 620
     rm -f "$gecici"
     return 0
@@ -152,20 +171,27 @@ gui_hedef_tara() {
 # 3. Sistemde dinlenen TCP ve UDP portlarını listeler
 gui_dinlenen_portlar() {
     local gecici
+    local bitti_dosyasi
     local islem_pid
     gecici="$(mktemp)"
+    bitti_dosyasi="$(mktemp)"
+    rm -f "$bitti_dosyasi"
 
     (
-        dinlenen_portlari_listele > "$gecici" 2>&1
+        cikis=0
+        dinlenen_portlari_listele > "$gecici" 2>&1 || cikis=$?
+        printf '%s' "$cikis" > "$bitti_dosyasi"
+        exit "$cikis"
     ) &
     islem_pid=$!
 
-    if ! gui_ilerleme_ile_bekle "$islem_pid" "Dinlenen Portlar" "Dinlenen TCP ve UDP portları taranıyor..."; then
-        rm -f "$gecici"
+    if ! gui_ilerleme_ile_bekle "$islem_pid" "$bitti_dosyasi" "Dinlenen Portlar" "Dinlenen TCP ve UDP portları taranıyor..."; then
+        rm -f "$gecici" "$bitti_dosyasi"
         gui_hata_mesaji "Hata" "Dinlenen portlar listelenemedi."
         return 1
     fi
 
+    rm -f "$bitti_dosyasi"
     gui_dosya_goster "Dinlenen TCP ve UDP Portları" "$gecici" 720 480
     rm -f "$gecici"
     return 0
@@ -174,30 +200,44 @@ gui_dinlenen_portlar() {
 # 4. Tüm kontrolleri çalıştırır, rapor dosyası oluşturur ve içeriğini gösterir
 gui_rapor_olustur() {
     local gecici
+    local bitti_dosyasi
     local rapor_yolu_dosyasi
     local rapor_dosyasi=""
     local islem_pid
 
     gecici="$(mktemp)"
+    bitti_dosyasi="$(mktemp)"
+    rm -f "$bitti_dosyasi"
     rapor_yolu_dosyasi="$(mktemp)"
 
     (
-        ag_bilgilerini_getir > "$gecici" 2>&1 || exit 1
-        hedef_analiz_et >> "$gecici" 2>&1 || exit 1
-        ag_sagligini_degerlendir >> "$gecici" 2>&1 || exit 1
-        rapor_olustur >> "$gecici" 2>&1 || exit 1
-        printf '%s' "${SON_RAPOR_DOSYASI:-}" > "$rapor_yolu_dosyasi"
+        cikis=0
+        ag_bilgilerini_getir > "$gecici" 2>&1 || cikis=$?
+        if [[ "$cikis" -eq 0 ]]; then
+            hedef_analiz_et >> "$gecici" 2>&1 || cikis=$?
+        fi
+        if [[ "$cikis" -eq 0 ]]; then
+            ag_sagligini_degerlendir >> "$gecici" 2>&1 || cikis=$?
+        fi
+        if [[ "$cikis" -eq 0 ]]; then
+            rapor_olustur >> "$gecici" 2>&1 || cikis=$?
+        fi
+        if [[ "$cikis" -eq 0 ]]; then
+            printf '%s' "${SON_RAPOR_DOSYASI:-}" > "$rapor_yolu_dosyasi"
+        fi
+        printf '%s' "$cikis" > "$bitti_dosyasi"
+        exit "$cikis"
     ) &
     islem_pid=$!
 
-    if ! gui_ilerleme_ile_bekle "$islem_pid" "Rapor Oluşturma" "Ağ kontrolleri çalıştırılıyor ve rapor kaydediliyor..."; then
-        rm -f "$gecici" "$rapor_yolu_dosyasi"
+    if ! gui_ilerleme_ile_bekle "$islem_pid" "$bitti_dosyasi" "Rapor Oluşturma" "Ağ kontrolleri çalıştırılıyor ve rapor kaydediliyor..."; then
+        rm -f "$gecici" "$bitti_dosyasi" "$rapor_yolu_dosyasi"
         gui_hata_mesaji "Hata" "Rapor oluşturulamadı. Bağımlılıkları ve reports/ yazma yetkisini kontrol edin."
         return 1
     fi
 
     rapor_dosyasi="$(cat "$rapor_yolu_dosyasi" 2>/dev/null || true)"
-    rm -f "$gecici" "$rapor_yolu_dosyasi"
+    rm -f "$gecici" "$bitti_dosyasi" "$rapor_yolu_dosyasi"
 
     if [[ -n "$rapor_dosyasi" && -r "$rapor_dosyasi" ]]; then
         SON_RAPOR_DOSYASI="$rapor_dosyasi"
