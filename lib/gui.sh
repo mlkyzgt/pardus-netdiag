@@ -81,56 +81,58 @@ gui_hata_mesaji() {
 }
 
 # Arka plandaki işlem tamamlanana kadar Zenity ilerleme çubuğu gösterir ve çıkış kodunu döndürür
-# Not: Linux'ta tamamlanan alt süreç zombiye düştüğünde 'kill -0' 0 dönmeye devam ettiği için
-#      tamamlanma kontrolü işaret dosyası (bitti_dosyasi) üzerinden yapılır.
+# Zenity 4'te --pulsate/--auto-close takılmasını önlemek için yüzdeli ilerleme ve kesin kapatma kullanılır.
 gui_ilerleme_ile_bekle() {
     local islem_pid="$1"
     local bitti_dosyasi="$2"
     local alt_baslik="$3"
     local mesaj="$4"
+    local zenity_pid=""
+    local cikis_kodu=0
+    local yuzde=10
 
     (
         while [[ ! -f "$bitti_dosyasi" ]]; do
+            printf '%s\n' "$yuzde"
             printf '# %s\n' "$mesaj"
-            sleep 0.2
+            if [[ "$yuzde" -lt 90 ]]; then
+                yuzde=$((yuzde + 5))
+            fi
+            sleep 0.3
         done
         printf '100\n'
     ) | zenity --progress \
         --title="${GUI_BASLIK} - ${alt_baslik}" \
         --text="$mesaj" \
-        --pulsate \
+        --percentage=0 \
         --auto-close \
         --no-cancel \
-        --width=460 2>/dev/null || true
+        --width=460 2>/dev/null &
+    zenity_pid=$!
 
-    wait "$islem_pid"
-    return $?
+    wait "$islem_pid" || cikis_kodu=$?
+
+    # İşlem bittiğinde ilerleme penceresi kendi kapanmazsa (Zenity 4 farkı) zorla kapat
+    sleep 0.2
+    if kill -0 "$zenity_pid" 2>/dev/null; then
+        kill "$zenity_pid" 2>/dev/null || true
+    fi
+    wait "$zenity_pid" 2>/dev/null || true
+
+    return "$cikis_kodu"
 }
 
-# 1. Yerel ağ bilgilerini toplar ve GUI penceresinde gösterir
+# 1. Yerel ağ bilgilerini toplar ve GUI penceresinde anında gösterir
 gui_ag_bilgileri() {
     local gecici
-    local bitti_dosyasi
-    local islem_pid
     gecici="$(mktemp)"
-    bitti_dosyasi="$(mktemp)"
-    rm -f "$bitti_dosyasi"
 
-    (
-        cikis=0
-        ag_bilgilerini_getir > "$gecici" 2>&1 || cikis=$?
-        printf '%s' "$cikis" > "$bitti_dosyasi"
-        exit "$cikis"
-    ) &
-    islem_pid=$!
-
-    if ! gui_ilerleme_ile_bekle "$islem_pid" "$bitti_dosyasi" "Yerel Ağ Bilgileri" "Yerel ağ yapılandırması analiz ediliyor..."; then
-        rm -f "$gecici" "$bitti_dosyasi"
+    if ! ag_bilgilerini_getir > "$gecici" 2>&1; then
+        rm -f "$gecici"
         gui_hata_mesaji "Hata" "Yerel ağ bilgileri alınırken bir hata oluştu. Ayrıntılar için log dosyasını inceleyin."
         return 1
     fi
 
-    rm -f "$bitti_dosyasi"
     gui_dosya_goster "Yerel Ağ Bilgileri" "$gecici" 760 420
     rm -f "$gecici"
     return 0
@@ -168,30 +170,17 @@ gui_hedef_tara() {
     return 0
 }
 
-# 3. Sistemde dinlenen TCP ve UDP portlarını listeler
+# 3. Sistemde dinlenen TCP ve UDP portlarını anında listeler
 gui_dinlenen_portlar() {
     local gecici
-    local bitti_dosyasi
-    local islem_pid
     gecici="$(mktemp)"
-    bitti_dosyasi="$(mktemp)"
-    rm -f "$bitti_dosyasi"
 
-    (
-        cikis=0
-        dinlenen_portlari_listele > "$gecici" 2>&1 || cikis=$?
-        printf '%s' "$cikis" > "$bitti_dosyasi"
-        exit "$cikis"
-    ) &
-    islem_pid=$!
-
-    if ! gui_ilerleme_ile_bekle "$islem_pid" "$bitti_dosyasi" "Dinlenen Portlar" "Dinlenen TCP ve UDP portları taranıyor..."; then
-        rm -f "$gecici" "$bitti_dosyasi"
+    if ! dinlenen_portlari_listele > "$gecici" 2>&1; then
+        rm -f "$gecici"
         gui_hata_mesaji "Hata" "Dinlenen portlar listelenemedi."
         return 1
     fi
 
-    rm -f "$bitti_dosyasi"
     gui_dosya_goster "Dinlenen TCP ve UDP Portları" "$gecici" 720 480
     rm -f "$gecici"
     return 0
